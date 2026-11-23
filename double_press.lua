@@ -11,13 +11,13 @@ local POST_DOUBLE_GRACE = TIMEOUT * 2  -- suppress single if it fires within thi
 -- different characters, so the layout picked in charlietv4.sh (passed via
 -- the CHARLIETV_LAYOUT env var) selects the matching characters here.
 local LAYOUT = os.getenv("CHARLIETV_LAYOUT") or "qwerty"
-local next_prev_key, restart_key, reset_keys
+local file_key, time_key, reset_keys
 if LAYOUT == "dvorak" then
-    next_prev_key, restart_key = "s", "-"
-    reset_keys = { "KP_INS", "KP0", "0", "'", "f" }
+    time_key, file_key = "s", "-"
+    reset_keys = { "KP_INS", "KP0", "0", "'", "f", "x" ,"q"}
 else
-    next_prev_key, restart_key = ";", "'"
-    reset_keys = { "KP_INS", "KP0", "0", "q", "y" }
+    time_key, file_key = ";", "'"
+    reset_keys = { "KP_INS", "KP0", "0", "q", "y", "x" }
 end
 
 -- Escalating skip: each skip within SKIP_RESET seconds of the last one (same
@@ -69,10 +69,10 @@ end
 -- Each entry: key, single/double action.
 -- Action: { cmd = {...}, text = "optional OSD message" } or { fn = function }
 local bindings = {
-    { key = next_prev_key,
+    { key = file_key,
       double = { cmd = {"script-binding", "nextfile"},          },
       single = { cmd = {"script-binding", "previousfile"},      } },
-    { key = restart_key,
+    { key = time_key,
       double = { fn = function() do_skip(1) end },
       single = { fn = function() do_skip(-1) end } },
 }

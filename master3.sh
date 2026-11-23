@@ -14,6 +14,7 @@ fi
 ./mpv.AppImage "$movie" \
     --really-quiet \
     --no-terminal \
+    --pause \
     --msg-level=all=no \
     --display-tags-clr \
     --vo=gpu-next \
