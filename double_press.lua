@@ -14,10 +14,10 @@ local LAYOUT = os.getenv("CHARLIETV_LAYOUT") or "qwerty"
 local file_key, time_key, reset_keys
 if LAYOUT == "dvorak" then
     time_key, file_key = "s", "-"
-    reset_keys = { "KP_INS", "KP0", "0", "'", "f", "x" ,"q"}
+    reset_keys = { "KP_INS", "KP0", "0", "'", "f", "x" }
 else
     time_key, file_key = ";", "'"
-    reset_keys = { "KP_INS", "KP0", "0", "q", "y", "x" }
+    reset_keys = { "KP_INS", "KP0", "0", "y", "x" }
 end
 
 -- Escalating skip: each skip within SKIP_RESET seconds of the last one (same
@@ -97,6 +97,11 @@ for i, k in ipairs(reset_keys) do
         mp.commandv("show-text", "Let's get restarted in here")
     end)
 end
+
+-- q quits straight away (no double-press needed).
+mp.add_forced_key_binding("q", "quit-now", function()
+    mp.commandv("script-binding", "charlietv3_keys/tv-quit")
+end)
 
 local state = {}
 

@@ -56,7 +56,7 @@ local function show_info()
         .. "\\h                                                                                     |     +vol       |\\N"
         .. " (" .. fullscreen_key .. ")        toggle fullscreen                                                          |       ^        |\\N"
         .. "(x)        jump to beginning                                                          | -ch <   > +ch  |\\N"
-        .. "(xx)       quit                                                                       |       v        |\\N"
+        .. "(q)/(xx)   quit                                                                       |       v        |\\N"
         .. "\\h                                                                                     |     -vol       |\\N"
         .. "(HOME)     keep new movie                                                             |                |\\N"
         .. "(DEL)      delete file                                                                |    [pause]     |\\N"
