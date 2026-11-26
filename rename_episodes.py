@@ -105,6 +105,21 @@ def is_encoder_tag(token):
     return bool(ENCODER_TAG_RE.match(token))
 
 
+failed_renames = []
+
+
+def safe_rename(src, dst):
+    """os.rename, but print and record the error instead of crashing (e.g. a
+    file the filesystem can't stat: OSError [Errno 22] Invalid argument)."""
+    try:
+        os.rename(src, dst)
+        return True
+    except OSError as e:
+        print(f"  FAILED: couldn't rename {os.path.relpath(src, BASE_DIR)}: {e.strerror} — skipping.\n")
+        failed_renames.append(src)
+        return False
+
+
 SEASON_WORD_RE = re.compile(r'^(?:season|complete|series|vol|volume)$', re.IGNORECASE)
 DIR_SEASON_RE  = re.compile(r'^[Ss]\d{2}')  # S01, S01-S07, etc.
 
@@ -331,17 +346,20 @@ def flatten_tv_seasons(dry_run, moves):
                 if f in claimed:
                     print(f"  ERROR [{rel_dir}] {f}  — already exists in {show}/, skipping.")
                     continue
-                claimed.add(f)
                 print(f"  FLATTEN [{rel_dir}] {f} → TV/{show}/")
-                moved += 1
                 src, dst = os.path.join(dirpath, f), os.path.join(show_dir, f)
+                if not dry_run and not safe_rename(src, dst):
+                    continue
+                claimed.add(f)
+                moved += 1
                 moves[src] = dst
-                if not dry_run:
-                    os.rename(src, dst)
         if not dry_run:
             for dirpath, _, _ in os.walk(show_dir, topdown=False):
-                if dirpath != show_dir and not os.listdir(dirpath):
-                    os.rmdir(dirpath)
+                try:
+                    if dirpath != show_dir and not os.listdir(dirpath):
+                        os.rmdir(dirpath)
+                except OSError as e:
+                    print(f"  FAILED: couldn't remove {dirpath}: {e.strerror}")
     if moved:
         print()
     return moved
@@ -373,17 +391,20 @@ def flatten_movies(dry_run, moves, root='Movies'):
             if new in claimed:
                 print(f"  ERROR [{rel_dir}] {f}  — {new} already exists in {root}/, skipping.")
                 continue
-            claimed.add(new)
             print(f"  FLATTEN [{rel_dir}] {f} → {root}/{new}")
-            moved += 1
             src, dst = os.path.join(dirpath, f), os.path.join(movies, new)
+            if not dry_run and not safe_rename(src, dst):
+                continue
+            claimed.add(new)
+            moved += 1
             moves[src] = dst
-            if not dry_run:
-                os.rename(src, dst)
         if not dry_run:
             for dirpath, _, _ in os.walk(folder_dir, topdown=False):
-                if not os.listdir(dirpath):
-                    os.rmdir(dirpath)
+                try:
+                    if not os.listdir(dirpath):
+                        os.rmdir(dirpath)
+                except OSError as e:
+                    print(f"  FAILED: couldn't remove {dirpath}: {e.strerror}")
     if moved:
         print()
     return moved
@@ -428,9 +449,9 @@ def rename_dirs(dry_run, present):
             if os.path.exists(target) and not (dry_run and removed(target)):
                 print("  ERROR: target folder already exists — skipping.")
                 continue
+            if not dry_run and not safe_rename(dirpath, target):
+                continue
             count += 1
-            if not dry_run:
-                os.rename(dirpath, target)
     return count
 
 
@@ -501,19 +522,19 @@ def main():
         print(f"  OLD: {filename}")
         print(f"  NEW: {new_name}")
         print()
-        renamed += 1
 
         if new_path in present:
             print(f"  ERROR: target already exists on disk — skipping.")
             collisions += 1
             video_kept.setdefault(dirpath, set()).add(os.path.splitext(filename)[0])
+        elif not dry_run and not safe_rename(old_path, new_path):
+            video_kept.setdefault(dirpath, set()).add(os.path.splitext(filename)[0])
         else:
+            renamed += 1
             present.discard(old_path)
             present.add(new_path)
             video_renames.setdefault(dirpath, {})[os.path.splitext(filename)[0]] = \
                 os.path.splitext(new_name)[0]
-            if not dry_run:
-                os.rename(old_path, new_path)
 
     subs_renamed = 0
     for dirpath, filename in layout:
@@ -534,12 +555,12 @@ def main():
             collisions += 1
             continue
         print()
+        if not dry_run and not safe_rename(old_path, new_path):
+            continue
         seen_targets[new_path] = filename
         subs_renamed += 1
         present.discard(old_path)
         present.add(new_path)
-        if not dry_run:
-            os.rename(old_path, new_path)
 
     dir_renames = rename_dirs(dry_run, present)
 
@@ -556,6 +577,10 @@ def main():
         print(f"Collisions          : {collisions}  ← review manually")
     dir_action = "Would rename" if dry_run else "Renamed"
     print(f"{dir_action} folders : {dir_renames}")
+    if failed_renames:
+        print(f"Failed renames      : {len(failed_renames)}  ← filesystem errors, check the drive:")
+        for p in failed_renames:
+            print(f"  {os.path.relpath(p, BASE_DIR)}")
 
 
 if __name__ == '__main__':

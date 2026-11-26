@@ -5,12 +5,15 @@ sudo rm  '/mnt/usb-Seagate_Portable_NT36HR1Y-0:0-part1/.Trash-1000' -rf
 
 cd  '/media/crclayton/charlietv/'
 detox . -r -v
+python3 rename_episodes.py --execute
 
 cd  '/media/crclayton/TOSHIBA EXT/'
 detox . -r -v
+python3 rename_episodes.py --execute
 
 cd '/mnt/usb-Seagate_Portable_NT36HR1Y-0:0-part1/'
 detox . -r -v
+python3 rename_episodes.py --execute
 
 #rsync -hvrltD --progress --size-only --ignore-existing '/media/crclayton/TOSHIBA EXT' '/media/crclayton/Seagate Portable Drive'
 #rsync -hvrPt --delete --ignore-existing '/media/crclayton/TOSHIBA EXT' '/media/crclayton/Seagate Portable Drive'
@@ -20,6 +23,7 @@ detox . -r -v
 # put TOSHIBA onto master charlietv
 rsync -hvrPt --ignore-existing '/media/crclayton/TOSHIBA EXT/TV' '/media/crclayton/charlietv'
 rsync -hvrPt --ignore-existing '/media/crclayton/TOSHIBA EXT/New' '/media/crclayton/charlietv'
+rsync -hvrPt --ignore-existing '/media/crclayton/TOSHIBA EXT/Movies' '/media/crclayton/charlietv'
 
 # put charlietv TV onto TOSHIBA
 rsync -hvrPt --ignore-existing '/media/crclayton/charlietv/TV' '/media/crclayton/TOSHIBA EXT'
