@@ -4,6 +4,7 @@ Rename video files to: Show_Name_SxxExx_Episode_Title.ext (or Title_Year.ext),
 rename matching subtitles with them, flatten TV/<Show>/Season_N/ folders into
 TV/<Show>/, flatten Movies/<Folder>/ and New/<Folder>/ into
 Movies/ and New/, and clean folder names under Movies/New/TV.
+Only Movies/, New/ and TV/ (whichever exist) are touched.
 Run without arguments for dry-run. Pass --execute to actually rename.
 Pass --show-skipped to also print files that can't be auto-renamed.
 """
@@ -35,8 +36,8 @@ TECH_SET = {
     '480p', '576p', '720p', '1080p', '2160p', '4k',
     # Sources
     'bluray', 'bdrip', 'brrip', 'hddvd', 'bdmux',
-    'webdl', 'webrip', 'webmux', 'dlmux', 'nfrip',
-    'dvdrip', 'dvdscr', 'dvd', 'hdtv', 'pdtv', 'sdtv',
+    'webdl', 'webrip', 'webmux', 'dlmux', 'nfrip', 'hdrip',
+    'dvdrip', 'dvdscr', 'dvd', 'hdtv', 'pdtv', 'sdtv', 'ws',
     # Streaming services / piracy labels
     'amzn', 'dsnp', 'hmax', 'pcok', 'primewire',
     # Video codecs
@@ -52,9 +53,15 @@ TECH_SET = {
     'repack', 'proper', 'remux', 'remastered',
     # Encoding metrics / tools
     'ssim',
+    # Release groups that are never real title words
+    'yify', 'yts', 'rarbg', 'etrg', 'mircrew', 'eztv', 'tgx',
+    # Subtitle-file labels
+    'subtitles', 'multisub',
 }
 
-RESOLUTION_RE   = re.compile(r'^\d{3,4}[pP]$')
+RESOLUTION_RE   = re.compile(r'^\d{3,4}[pPiI]\d*$')  # 720p / 1080i / 720p30
+SIZE_RE         = re.compile(r'^\d+(?:\.\d+)?(?:MB|GB)$', re.IGNORECASE)  # 800MB
+SOURCE_PREFIX_RE = re.compile(r'^(?:brrip|bdrip|webrip|dvdrip|hdrip)', re.IGNORECASE)  # BRRip450MB
 CHECKSUM_RE     = re.compile(r'^[0-9a-fA-F]{7,9}$')
 CHANNELS_RE     = re.compile(r'^\d\.\d$')           # 5.1 / 2.0 / 7.1
 YEAR_RE         = re.compile(r'^(?:19|20)\d{2}$')   # standalone release year
@@ -66,9 +73,9 @@ SECONDARY_EP_RE = re.compile(r'^(?:[Ss]?\d{1,2}[xX]|[eE])\d{1,2}$')
 
 def normalize_compound_tokens(s):
     """Collapse hyphenated tech tokens before splitting so they stay as one token."""
-    s = re.sub(r'(?i)\bweb[-.]dl\b',    'WEBDL',  s)
-    s = re.sub(r'(?i)\bweb[-.]rip\b',   'WEBRIP', s)
-    s = re.sub(r'(?i)\bblu[-.]ray\b',   'BLURAY', s)
+    s = re.sub(r'(?i)(?<![a-z])web[-._ ]dl(?![a-z])',   'WEBDL',  s)
+    s = re.sub(r'(?i)(?<![a-z])web[-._ ]rip(?![a-z])',  'WEBRIP', s)
+    s = re.sub(r'(?i)(?<![a-z])blu[-._ ]ray(?![a-z])',  'BLURAY', s)
     s = re.sub(r'(?i)\b10[-.]bit\b',    '10bit',  s)
     s = re.sub(r'(?i)\bh[.]26([45])\b', r'H26\1', s)
     return s
@@ -85,6 +92,8 @@ def is_tech(token):
     if CHECKSUM_RE.match(token):
         return True
     if CHANNELS_RE.match(token):
+        return True
+    if SIZE_RE.match(token) or SOURCE_PREFIX_RE.match(token):
         return True
     if YEAR_RE.match(token):
         return True
@@ -132,7 +141,8 @@ def build_plain_name(stem, ext):
     tokens = [t for t in re.split(r'[._\-\s,]+', s) if t]
 
     year = None
-    if tokens and YEAR_RE.match(tokens[0]):   # 1996-VeggieTales-... → year at end
+    if (tokens and YEAR_RE.match(tokens[0])   # 1996-VeggieTales-... → year at end
+            and not (len(tokens) > 1 and YEAR_RE.match(tokens[1]))):  # 1917_2019 is a title
         year = tokens.pop(0)
 
     title_tokens = []
@@ -143,6 +153,9 @@ def build_plain_name(stem, ext):
             if nxt is None or is_tech(nxt):
                 break
             continue   # year mid-title (Christmas-1998-Storybook_Friends-...)
+        if YEAR_RE.match(tok) and i + 1 < len(tokens) and YEAR_RE.match(tokens[i + 1]):
+            title_tokens.append(tok)   # 1917_2019 → the title is 1917
+            continue
         if is_tech(tok):
             break
         title_tokens.append(tok)
@@ -160,12 +173,17 @@ def build_new_name(dirpath, filename):
     stem, ext = os.path.splitext(filename)
     if ext.lower() not in VIDEO_EXTS:
         return None, "not a video file"
+    new_stem, err = build_clean_stem(dirpath, stem)
+    return (new_stem + ext.lower(), None) if new_stem else (None, err)
 
+
+def build_clean_stem(dirpath, stem):
+    """The cleaned name (no extension) for a video's stem."""
     stem = POSSESSIVE_RE.sub(r'\1', stem)
 
     m = EP_PATTERN.search(stem)
     if not m:
-        return build_plain_name(stem, ext)
+        return build_plain_name(stem, '')
 
     # Prefer the filename prefix (before episode code) as show name — it's
     # already clean. Fall back to stripping tech tags from the directory name.
@@ -215,7 +233,7 @@ def build_new_name(dirpath, filename):
     title = '_'.join(title_tokens)
 
     base = f"{show_name}_{ep_code}_{title}" if title else f"{show_name}_{ep_code}"
-    return base + part_suffix + ext.lower(), None
+    return base + part_suffix, None
 
 
 SUB_EXTS     = {'.srt', '.ass', '.ssa', '.sub', '.idx', '.vtt'}
@@ -224,16 +242,54 @@ DIR_SEASON_NUM_RE = re.compile(
     r'(?i)season[\s._-]?(\d{1,2})(?!\d)|(?<![A-Za-z0-9])S(\d{1,2})(?![\dEe-])')
 
 
-def rename_sidecars(dirpath, old_video, new_video):
-    """Rename subtitles named after the video (Old.Name.en.srt → New_Name.en.srt)."""
-    old_stem = os.path.splitext(old_video)[0]
-    new_stem = os.path.splitext(new_video)[0]
-    for f in os.listdir(dirpath):
-        if not f.startswith(old_stem) or os.path.splitext(f)[1].lower() not in SUB_EXTS:
-            continue
-        target = os.path.join(dirpath, new_stem + f[len(old_stem):])
-        if not os.path.exists(target):
-            os.rename(os.path.join(dirpath, f), target)
+# Trailing subtitle tags kept as-is: Movie.eng.srt, Movie.NUita.srt, Elf.2_Eng.srt
+SUB_TAGS = {
+    'en', 'eng', 'english', 'ita', 'italian', 'es', 'spa', 'spanish',
+    'fr', 'fre', 'fra', 'french', 'ger', 'deu', 'german', 'pt', 'por',
+    'nl', 'dut', 'ru', 'rus', 'ja', 'jpn', 'zh', 'chi', 'ko', 'kor',
+    'sv', 'swe', 'nor', 'dan', 'fi', 'fin', 'pl', 'pol', 'ar', 'ara',
+    'heb', 'tr', 'tur', 'gre', 'hu', 'hun', 'cs', 'cze', 'ro', 'rum',
+    'ukr', 'uk', 'vie', 'vi', 'tha', 'th', 'ind', 'id', 'may', 'msa', 'ms',
+    'nob', 'nno', 'fil', 'tgl', 'hrv', 'hr', 'srp', 'sr', 'bul', 'bg',
+    'slv', 'sl', 'slk', 'slo', 'sk', 'est', 'et', 'lav', 'lv', 'lit', 'lt',
+    'cat', 'ca', 'glg', 'eus', 'baq', 'isl', 'ice', 'fas', 'per', 'hin',
+    'ben', 'tam', 'tel', 'urd', 'zho', 'chs', 'cht', 'ell', 'ces', 'ron',
+    'nld', 'fra', 'swe', 'ukrainian', 'portuguese', 'brazilian', 'chinese',
+    'traditional', 'simplified', 'japanese', 'korean', 'russian', 'dutch',
+    'arabic', 'greek', 'hebrew', 'turkish', 'polish', 'swedish', 'danish',
+    'norwegian', 'finnish', 'czech', 'hungarian', 'romanian', 'vietnamese',
+    'thai', 'indonesian', 'malay', 'croatian', 'serbian', 'bulgarian',
+    'forced', 'sdh', 'cc', 'hi', 'default', 'multisub',
+}
+SUB_TAG_RE = re.compile(r'^(?:nu[a-z]{2,3}|\d+_[a-z]+)$', re.IGNORECASE)
+
+
+def split_sub_tags(stem):
+    """'Movie.720p.x264.eng.forced' → ('Movie.720p.x264', '.eng.forced')."""
+    parts = stem.split('.')
+    i = len(parts)
+    while i > 1 and (parts[i - 1].lower() in SUB_TAGS or SUB_TAG_RE.match(parts[i - 1])):
+        i -= 1
+    return '.'.join(parts[:i]), ''.join('.' + p for p in parts[i:])
+
+
+def build_sub_name(dirpath, filename, renamed, kept):
+    """New name for a subtitle file, or None to leave it.
+    renamed: {old video stem: new video stem} for this folder.
+    kept: stems of videos in this folder that keep their name."""
+    stem, ext = os.path.splitext(filename)
+    # Named after a renamed video with only language tags after it.
+    for old in sorted(renamed, key=len, reverse=True):
+        if stem.startswith(old):
+            base, tags = split_sub_tags(stem[len(old):])
+            if not base:
+                return renamed[old] + tags + ext.lower()
+    if any(stem == k or stem.startswith(k + '.') for k in kept):
+        return None
+    # Otherwise clean it on its own, the same way its video's name was cleaned.
+    base, tags = split_sub_tags(stem)
+    new_stem, _ = build_clean_stem(dirpath, base)
+    return new_stem + tags + ext.lower() if new_stem else None
 
 
 def build_dir_name(rel_parts):
@@ -394,15 +450,18 @@ def main():
     # really moved; in a dry run they haven't, so apply the planned moves here
     # so the preview below sees the same layout --execute would.
     present = set()
-    for dirpath, _, filenames in os.walk(BASE_DIR):
-        for f in filenames:
-            path = os.path.join(dirpath, f)
-            present.add(moves.get(path, path) if dry_run else path)
+    for root in MEDIA_ROOTS:
+        for dirpath, _, filenames in os.walk(os.path.join(BASE_DIR, root)):
+            for f in filenames:
+                path = os.path.join(dirpath, f)
+                present.add(moves.get(path, path) if dry_run else path)
     layout = sorted((os.path.split(p) for p in present),
                     key=lambda df: (df[0].split(os.sep), df[1]))
 
     total = renamed = skipped = collisions = 0
     seen_targets = {}
+    video_renames = {}   # dirpath → {old stem: new stem}
+    video_kept = {}      # dirpath → stems of videos keeping their name
 
     for dirpath, filename in layout:
         _, ext = os.path.splitext(filename)
@@ -411,6 +470,8 @@ def main():
         total += 1
 
         new_name, err = build_new_name(dirpath, filename)
+        if err or new_name == filename:
+            video_kept.setdefault(dirpath, set()).add(os.path.splitext(filename)[0])
         if err:
             skipped += 1
             if show_skipped:
@@ -445,12 +506,40 @@ def main():
         if new_path in present:
             print(f"  ERROR: target already exists on disk — skipping.")
             collisions += 1
+            video_kept.setdefault(dirpath, set()).add(os.path.splitext(filename)[0])
         else:
             present.discard(old_path)
             present.add(new_path)
+            video_renames.setdefault(dirpath, {})[os.path.splitext(filename)[0]] = \
+                os.path.splitext(new_name)[0]
             if not dry_run:
                 os.rename(old_path, new_path)
-                rename_sidecars(dirpath, filename, new_name)
+
+    subs_renamed = 0
+    for dirpath, filename in layout:
+        if os.path.splitext(filename)[1].lower() not in SUB_EXTS:
+            continue
+        new_name = build_sub_name(dirpath, filename, video_renames.get(dirpath, {}),
+                                  video_kept.get(dirpath, set()))
+        if not new_name or new_name == filename:
+            continue
+        old_path = os.path.join(dirpath, filename)
+        new_path = os.path.join(dirpath, new_name)
+        rel_dir = os.path.relpath(dirpath, BASE_DIR)
+        print(f"  SUB [{rel_dir}]")
+        print(f"  OLD: {filename}")
+        print(f"  NEW: {new_name}")
+        if new_path in present or new_path in seen_targets:
+            print(f"  ERROR: {new_name} already exists — skipping.\n")
+            collisions += 1
+            continue
+        print()
+        seen_targets[new_path] = filename
+        subs_renamed += 1
+        present.discard(old_path)
+        present.add(new_path)
+        if not dry_run:
+            os.rename(old_path, new_path)
 
     dir_renames = rename_dirs(dry_run, present)
 
@@ -461,6 +550,7 @@ def main():
     print(f"{'Would flatten' if dry_run else 'Flattened'}       : {flattened_new}  (movie folder files → New/)")
     print(f"Total video files   : {total}")
     print(f"{action}          : {renamed}")
+    print(f"{action} subtitles: {subs_renamed}")
     print(f"Skipped (no title)  : {skipped}")
     if collisions:
         print(f"Collisions          : {collisions}  ← review manually")
