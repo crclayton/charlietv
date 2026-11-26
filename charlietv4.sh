@@ -324,7 +324,7 @@ start_player() {
   rm -f "$IPC" /tmp/charlietv3-seek
   schedule "$f"; f="$SCHED_FILE"; start="$SCHED_START"
   echo "-> [$((idx+1))/${#LINEUP[@]}] $(basename "$f")"
-  bash master3.sh "$f" "$start" &
+  bash master3.sh "$f" "$start" 9>&- &   # 9>&-: don't let mpv hold the lock
   PLAYER_PID=$!
   for i in $(seq 1 100); do
     [[ -S "$IPC" ]] && break
@@ -356,9 +356,26 @@ player_frozen() {
 }
 
 # === Setup ===
-rm -f "$FIFO" "$IPC"
-mkfifo "$FIFO"
-exec 3<>"$FIFO"   # keep fifo open for both ends so reads never get EOF
+# Only one CharlieTV at a time. A second copy used to delete the running one's
+# command FIFO and IPC socket on startup (and the FIFO again on exit), which
+# silently broke channel changes (LEFT/RIGHT, save, delete...) in the first
+# one while mpv's own keys (seek, pause) kept working.
+exec 9>"/tmp/charlietv3.lock"
+if ! flock -n 9; then
+  echo "CharlieTV is already running."
+  exit 1
+fi
+
+# (Re)create the command FIFO and keep it open for both ends so reads never
+# get EOF.
+open_fifo() {
+  exec 3<&- 2>/dev/null
+  rm -f "$FIFO"
+  mkfifo "$FIFO"
+  exec 3<>"$FIFO"
+}
+rm -f "$IPC"
+open_fifo
 
 PLAYER_PID=""
 cleanup() {
@@ -372,8 +389,29 @@ trap 'exit 130' INT TERM
 
 start_player || { echo "mpv failed to start"; exit 1; }
 
+# Ignore a repeat save/delete arriving this soon (microseconds) after the last
+# one finished, so a double-sent or held key doesn't save/delete the next
+# channel too.
+DESTRUCTIVE_COOLDOWN=2000000
+last_destructive=0
+destructive_too_soon() {
+  (( ${EPOCHREALTIME/./} - last_destructive < DESTRUCTIVE_COOLDOWN )) &&
+    { echo "(ignoring repeated $1)"; return 0; }
+  return 1
+}
+
 # === Main loop ===
 while true; do
+  # Self-heal if the FIFO or IPC socket disappeared from under us.
+  if [[ ! -p "$FIFO" ]]; then
+    echo "!! command FIFO went missing — recreating it"
+    open_fifo
+  fi
+  if [[ ! -S "$IPC" ]] && kill -0 "$PLAYER_PID" 2>/dev/null; then
+    echo "!! mpv IPC socket went missing — restarting player"
+    start_player || { echo "mpv failed to restart"; exit 1; }
+    continue
+  fi
   if drive_reconnected; then
     echo "!! drive reconnected — restarting player"
     while IFS= read -r -t 0.1 _ <&3; do :; done   # drop keys pressed while it was out
@@ -392,14 +430,17 @@ while true; do
         exit 0
         ;;
       delete)
+        destructive_too_soon delete && continue
         f="${LINEUP[$idx]}"
         rm -f -- "$f" && echo "Deleted: $(basename "$f")" || echo "Delete failed: $f" >&2
         LINEUP=("${LINEUP[@]:0:$idx}" "${LINEUP[@]:$((idx+1))}")
         [[ "${#LINEUP[@]}" -eq 0 ]] && { rm -f "$STATE"; exit 0; }
         idx=$(( idx % ${#LINEUP[@]} ))
         tune
+        last_destructive=${EPOCHREALTIME/./}
         ;;
       save)
+        destructive_too_soon save && continue
         f="${LINEUP[$idx]}"
         [[ "$(realpath "$f" 2>/dev/null)" == *"/New/"* ]] || continue
         echo "Saving $(basename "$f")"; mv -- "$f" "$MOVIEROOT/"
@@ -407,6 +448,7 @@ while true; do
         [[ "${#LINEUP[@]}" -eq 0 ]] && { rm -f "$STATE"; exit 0; }
         idx=$(( idx % ${#LINEUP[@]} ))
         tune
+        last_destructive=${EPOCHREALTIME/./}
         ;;
       random)
         f="${LINEUP[$idx]}"

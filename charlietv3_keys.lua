@@ -1,7 +1,13 @@
 local fifo = "/tmp/charlietv3-cmd"
 local function send(cmd)
-    local f = io.open(fifo, "w")
-    if f then f:write(cmd .. "\n"); f:close() end
+    -- "r+" (not "w"): never creates a plain file if the FIFO is missing (writes
+    -- would then vanish silently), and never blocks mpv if nobody is reading.
+    local f = io.open(fifo, "r+")
+    if f then
+        f:write(cmd .. "\n"); f:close()
+    else
+        mp.osd_message("CharlieTV control not responding", 3)
+    end
 end
 
 mp.add_key_binding(nil, "tv-prev",   function() send("prev") end)

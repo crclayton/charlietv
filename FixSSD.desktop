@@ -1,0 +1,7 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=FixSSD
+Exec=bash -c "bash ~/Scripts/fixssd_final.sh"
+Terminal=true
+Icon=utilities-terminal
