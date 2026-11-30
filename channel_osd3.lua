@@ -46,7 +46,7 @@ local ADVANCED_CONTROLS = [[
 (q)/(xx)    quit
 
 (HOME)      keep new movie
-(DEL)       delete file
+(DEL)       delete new movie
 
 (7) and (9) jump chapters
 (4) and (6) jump files
@@ -282,27 +282,40 @@ end
 -- first channel's picture is ready, cover everything with black and show the
 -- name. Drawn above all other overlays (z), so the info screen and channel
 -- number can come and go underneath it.
-local BOOT_TEXT     = "Connecting to CharlieTV..."
+local BOOT_TEXT     = "Connecting to CharlieTV"
+local BOOT_DOT_SECS = 0.4    -- dots animate "", ".", "..", "..." at this pace
 local BOOT_COLOR    = "&H0596EB&"
 local BOOT_SIZE     = 40
 local BOOT_MIN_SECS = 2      -- show at least this long, even if loading is quick
-local boot_ov, boot_started = nil, nil
+local boot_ov, boot_started, boot_timer = nil, nil, nil
 
-local function show_boot()
-    boot_ov = mp.create_osd_overlay("ass-events")
-    boot_ov.z = 1000
+local function draw_boot(dots)
+    -- pad with hard spaces so the centred text doesn't shift as dots change
     boot_ov.data =
         -- full-screen black box (wider than any aspect ratio needs)
         "{\\an7\\pos(0,0)\\bord0\\shad0\\c&H000000&\\p1}m 0 0 l 4000 0 4000 720 0 720{\\p0}\n"
         .. "{\\an5\\fn" .. BASE_FONT .. "\\fs" .. BOOT_SIZE
         .. "\\c" .. BOOT_COLOR .. "\\bord0\\shad0}" .. BOOT_TEXT
+        .. string.rep(".", dots) .. string.rep("\\h", 3 - dots)
     boot_ov:update()
+end
+
+local function show_boot()
+    boot_ov = mp.create_osd_overlay("ass-events")
+    boot_ov.z = 1000
+    local dots = 0
+    draw_boot(dots)
+    boot_timer = mp.add_periodic_timer(BOOT_DOT_SECS, function()
+        dots = (dots + 1) % 4
+        draw_boot(dots)
+    end)
     boot_started = mp.get_time()
 end
 
 local function end_boot()
     if not boot_ov then return end
     local function finish()
+        if boot_timer then boot_timer:kill(); boot_timer = nil end
         if boot_ov then boot_ov:remove(); boot_ov = nil end
     end
     local wait = BOOT_MIN_SECS - (mp.get_time() - boot_started)

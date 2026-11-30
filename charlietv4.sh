@@ -6,6 +6,7 @@ IPC=/tmp/charlietv3-ipc
 # Absolute path of the folder we run from. Lineup paths (./TV/...), master3.sh
 # and mpv's scripts are all relative to it, see drive_reconnected below.
 START_DIR="$PWD"
+RECYCLE_BIN="$START_DIR/Recycling Bin"   # where DEL sends files
 
 total=25
 
@@ -447,7 +448,16 @@ while true; do
       delete)
         destructive_too_soon delete && continue
         f="${LINEUP[$idx]}"
-        rm -f -- "$f" && echo "Deleted: $(basename "$f")" || echo "Delete failed: $f" >&2
+        # Not deleted for good: moved to the Recycling Bin folder for review,
+        # keeping its path (Recycling Bin/TV/Show/...). Same-named files are
+        # kept side by side (name.~1~) rather than overwritten.
+        if [[ "$f" == /* ]]; then bin_dest="$RECYCLE_BIN/$(basename -- "$f")"
+        else bin_dest="$RECYCLE_BIN/${f#./}"; fi
+        if mkdir -p -- "$(dirname -- "$bin_dest")" && mv --backup=numbered -- "$f" "$bin_dest"; then
+          echo "Recycled: $(basename -- "$f")"
+        else
+          echo "Recycle failed: $f" >&2
+        fi
         LINEUP=("${LINEUP[@]:0:$idx}" "${LINEUP[@]:$((idx+1))}")
         [[ "${#LINEUP[@]}" -eq 0 ]] && { rm -f "$STATE"; exit 0; }
         idx=$(( idx % ${#LINEUP[@]} ))
