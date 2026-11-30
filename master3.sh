@@ -10,8 +10,13 @@ else
   INPUT_CONF="input3.conf"
 fi
 
+# With no movie, mpv opens idle on a black window; channel_osd3.lua shows the
+# CharlieTV boot screen until charlietv4.sh loads the first channel.
+file_args=()
+[[ -n "$movie" ]] && file_args=("$movie" --start="$starttime")
+
 #--no-input-default-bindings \
-./mpv.AppImage "$movie" \
+./mpv.AppImage "${file_args[@]}" \
     --really-quiet \
     --no-terminal \
     --pause \
@@ -22,7 +27,6 @@ fi
     --input-conf="$INPUT_CONF" \
     --config-dir="." \
     --profile=norm \
-    --start="$starttime" \
     --input-ipc-server="$IPC" \
     --alang=en \
     --slang=it,en \
@@ -49,6 +53,8 @@ fi
     --sub-ass-override=force \
     --embeddedfonts=no \
     --idle=yes \
+    --force-window=yes \
+    --script-opts-append=osc-idlescreen=no \
     --script=nextfile.lua \
     --script=channel_osd3.lua \
     --script=auto-nextfile.lua \

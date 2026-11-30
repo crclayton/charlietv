@@ -25,6 +25,52 @@ done
 set -- "${args[@]}"
 export CHARLIETV_LAYOUT
 
+# === Setup ===
+# Only one CharlieTV at a time. A second copy used to delete the running one's
+# command FIFO and IPC socket on startup (and the FIFO again on exit), which
+# silently broke channel changes (LEFT/RIGHT, save, delete...) in the first
+# one while mpv's own keys (seek, pause) kept working.
+exec 9>"/tmp/charlietv3.lock"
+if ! flock -n 9; then
+  echo "CharlieTV is already running."
+  exit 1
+fi
+
+# (Re)create the command FIFO and keep it open for both ends so reads never
+# get EOF.
+open_fifo() {
+  exec 3<&- 2>/dev/null
+  rm -f "$FIFO"
+  mkfifo "$FIFO"
+  exec 3<>"$FIFO"
+}
+rm -f "$IPC"
+open_fifo
+
+PLAYER_PID=""
+cleanup() {
+  declare -F mpv_send >/dev/null && mpv_send quit
+  [[ -n "$PLAYER_PID" ]] && kill_tree "$PLAYER_PID"
+  rm -f "$FIFO"
+  stty sane 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+kill_tree() {
+  local c
+  for c in $(pgrep -P "$1"); do kill_tree "$c"; done
+  kill -9 "$1" 2>/dev/null
+}
+
+# Boot screen: open mpv right away, idle on a black window that says
+# "Connecting to CharlieTV..." (channel_osd3.lua), so the lineup is built and
+# the first channel loaded behind it. start_player picks this player up.
+rm -f /tmp/charlietv3-seek
+bash master3.sh 9>&- &   # 9>&-: don't let mpv hold the lock
+PLAYER_PID=$!
+BOOT_PLAYER=1
+
 if [ $# -eq 0 ]; then
   TVROOT="./TV"; MOVIEROOT="./Movies"; NEWROOT="./New"
   w_tv=55
@@ -273,12 +319,6 @@ tune() {
   play_channel "${LINEUP[$idx]}" "$((idx+1))/${#LINEUP[@]}" "$@"
 }
 
-kill_tree() {
-  local c
-  for c in $(pgrep -P "$1"); do kill_tree "$c"; done
-  kill -9 "$1" 2>/dev/null
-}
-
 # If the USB drive drops out for a moment, udisks removes its mount folder and
 # the kernel brings the drive back as a new device, remounted at the same path.
 # Running processes (this script and mpv) keep their working directory on the
@@ -317,22 +357,26 @@ wait_for_drive() {
 }
 
 # (Re)launch mpv on the current channel, waiting for the drive if needed.
+# The first call reuses the boot-screen player opened at startup. Returns 2 if
+# that player was closed during boot.
 start_player() {
-  local f="${LINEUP[$idx]}" start
-  [[ -n "$PLAYER_PID" ]] && { kill_tree "$PLAYER_PID"; PLAYER_PID=""; }
-  wait_for_drive || return 1
-  rm -f "$IPC" /tmp/charlietv3-seek
-  schedule "$f"; f="$SCHED_FILE"; start="$SCHED_START"
-  echo "-> [$((idx+1))/${#LINEUP[@]}] $(basename "$f")"
-  bash master3.sh "$f" "$start" 9>&- &   # 9>&-: don't let mpv hold the lock
-  PLAYER_PID=$!
+  if (( BOOT_PLAYER )); then
+    BOOT_PLAYER=0
+    kill -0 "$PLAYER_PID" 2>/dev/null || return 2
+  else
+    [[ -n "$PLAYER_PID" ]] && { kill_tree "$PLAYER_PID"; PLAYER_PID=""; }
+    wait_for_drive || return 1
+    rm -f "$IPC" /tmp/charlietv3-seek
+    bash master3.sh 9>&- &   # 9>&-: don't let mpv hold the lock
+    PLAYER_PID=$!
+  fi
   for i in $(seq 1 100); do
     [[ -S "$IPC" ]] && break
     sleep 0.1
   done
   [[ -S "$IPC" ]] || return 1
   HUNG=0; STALLED=0; LAST_POS=""
-  mpv_send script-message charlietv-channel "$((idx+1))/${#LINEUP[@]}"
+  tune
 }
 
 # Watchdog: mpv sometimes freezes switching files at the end of an episode
@@ -355,39 +399,10 @@ player_frozen() {
   return 1
 }
 
-# === Setup ===
-# Only one CharlieTV at a time. A second copy used to delete the running one's
-# command FIFO and IPC socket on startup (and the FIFO again on exit), which
-# silently broke channel changes (LEFT/RIGHT, save, delete...) in the first
-# one while mpv's own keys (seek, pause) kept working.
-exec 9>"/tmp/charlietv3.lock"
-if ! flock -n 9; then
-  echo "CharlieTV is already running."
-  exit 1
-fi
-
-# (Re)create the command FIFO and keep it open for both ends so reads never
-# get EOF.
-open_fifo() {
-  exec 3<&- 2>/dev/null
-  rm -f "$FIFO"
-  mkfifo "$FIFO"
-  exec 3<>"$FIFO"
-}
-rm -f "$IPC"
-open_fifo
-
-PLAYER_PID=""
-cleanup() {
-  mpv_send quit
-  [[ -n "$PLAYER_PID" ]] && kill_tree "$PLAYER_PID"
-  rm -f "$FIFO"
-  stty sane 2>/dev/null || true
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-
-start_player || { echo "mpv failed to start"; exit 1; }
+start_player; rc=$?
+(( rc == 2 )) && { rm -f "$STATE"; exit 0; }   # window closed during boot
+(( rc == 0 )) || { echo "mpv failed to start"; exit 1; }
+while IFS= read -r -t 0.1 _ <&3; do :; done   # drop keys pressed during boot
 
 # Ignore a repeat save/delete arriving this soon (microseconds) after the last
 # one finished, so a double-sent or held key doesn't save/delete the next

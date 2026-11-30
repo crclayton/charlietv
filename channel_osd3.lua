@@ -32,6 +32,229 @@ end
 -- that's the layout printed on the keycaps.
 local fullscreen_key = "f"
 
+-- ── Pause-screen help ───────────────────────────────────────────────────
+-- Each column is plain monospace art: draw it here exactly as it should
+-- look. side_by_side() pads the left column so the right one lines up,
+-- and stylize() handles fonts/colors, so no manual justification needed.
+-- $FS is replaced with fullscreen_key.
+local ADVANCED_CONTROLS = [[
+(← and →)   change channels          
+(SPACE)     pause/unpause
+
+($FS)         toggle fullscreen
+(x)         jump to beginning
+(q)/(xx)    quit
+
+(HOME)      keep new movie
+(DEL)       delete file
+
+(7) and (9) jump chapters
+(4) and (6) jump files
+(1) and (3) jump time
+
+(8) random episode
+(5) cycle filters
+(0) start from beginning]]
+
+local REMOTE_CONTROLS = [[
+                         ┌───────────────┐
+             +vol [🔊] ───┼────── ▲       │
+                  -ch ───┼── ◀       ▶ ──┼──── +ch [✤]
+                 -vol ───┼────── ▼       │
+                         │               │
+       pause/play [⚓] ───┼────── ⏯       │
+restart/quit/wake [⚡] ───┼────── ⏹ ──────┼──── {white}hold to wake remote [{green}■{white}]{}
+                         │               │
+           rewind [⟁] ───┼── ◀◀     ▶▶ ──┼──── forward
+ previous episode [☮] ───┼── ⏮       ⏭ ──┼──── next episode
+                         │               │
+                         └───────────────┘]]
+
+-- The remote sits on the left; the advanced column is pushed to the right
+-- edge of the screen, keeping RIGHT_MARGIN character cells free there.
+-- COLUMN_GAP is the minimum space between the columns (narrow screens).
+local COLUMN_GAP = 6
+local RIGHT_MARGIN = 10
+
+-- Ubuntu Mono has the box-drawing characters but not arrows or media
+-- symbols; left to font fallback those render wider and break alignment.
+-- So icons are drawn in FreeMono, horizontally scaled so each one is exactly
+-- one Ubuntu Mono cell wide. FreeMono's symbol advances vary per glyph, so
+-- the scale is measured at runtime (see icon_scale); this is the fallback.
+local BASE_FONT  = "Ubuntu Mono"
+local BASE_SIZE  = 22
+local ICON_FONT  = "FreeMono"
+local ICON_SCALE_DEFAULT = 100 * 500 / 600
+local ICONS = {}
+for _, g in ipairs({ "←", "→", "▲", "▼", "◀", "▶", "⏯", "⏸", "⏹", "⏮", "⏭", "⏪", "⏩",
+                        "🔊", "✤", "⚓", "⚡", "⟁", "☮", "■" }) do
+    ICONS[g] = true
+end
+local ICON_COLOR = "&HFFFFFF&"
+local LINE_COLOR = "&HFFFFFF&"   -- box + leader lines
+
+-- Colour markup usable inside the art: {white}text{} colours text (and any
+-- icons in it) until the next {name} or {} (back to the default). Markup takes
+-- no space, so write it in without adjusting alignment.
+local ART_COLORS = {
+    white = "&HFFFFFF&",
+    green = "&H00FF00&",
+}
+
+local function utf8_chars(s)
+    return s:gmatch("[%z\1-\127\194-\244][\128-\191]*")
+end
+
+local function split_lines(s)
+    local t = {}
+    for line in (s .. "\n"):gmatch("(.-)\n") do t[#t + 1] = line end
+    return t
+end
+
+local function width(s)
+    local n = 0
+    for _ in utf8_chars((s:gsub("{%a*}", ""))) do n = n + 1 end
+    return n
+end
+
+-- Join two blocks of lines column-wise, padding the left one to a common width.
+local function side_by_side(left, right, gap)
+    local lw = 0
+    for _, l in ipairs(left) do lw = math.max(lw, width(l)) end
+    local out = {}
+    for i = 1, math.max(#left, #right) do
+        local l, r = left[i] or "", right[i] or ""
+        out[i] = l .. string.rep(" ", lw - width(l) + gap) .. r
+    end
+    return out
+end
+
+-- Width of the rendered ink of `text`, or nil if mpv can't compute bounds.
+local measure_ov = nil
+local function ink_width(text)
+    measure_ov = measure_ov or mp.create_osd_overlay("ass-events")
+    measure_ov.hidden = true
+    measure_ov.compute_bounds = true
+    measure_ov.data = "{\\an7\\pos(0,0)\\bord0\\shad0\\fs" .. BASE_SIZE .. "\\fn" .. BASE_FONT .. "}" .. text
+    local b = measure_ov:update()
+    if b and b.x0 and b.x1 then return b.x1 - b.x0 end
+end
+
+-- \fscx that makes glyph g (in ICON_FONT) advance exactly one base cell.
+-- adv(g) - adv(X) = ink("X g X") - ink("XXX"), and cell = adv(X).
+-- Advance of one base-font character, in overlay units (nil if unknown).
+local cell_cache = nil
+local function cell_width()
+    if cell_cache then return cell_cache end
+    local n = 40
+    local wide = ink_width(string.rep("X", n + 1))
+    local one  = ink_width("X")
+    if wide and one and wide > one then cell_cache = (wide - one) / n end
+    return cell_cache
+end
+
+local scale_cache = {}
+local function icon_scale(g)
+    if scale_cache[g] then return scale_cache[g] end
+    local cell  = cell_width()
+    local xx    = ink_width("XXX")
+    local xgx   = ink_width("X{\\fn" .. ICON_FONT .. "}" .. g .. "{\\fn" .. BASE_FONT .. "}X")
+    local scale = ICON_SCALE_DEFAULT
+    if cell and xx and xgx then
+        local adv  = cell + (xgx - xx)
+        if cell > 0 and adv > 0 then scale = 100 * cell / adv end
+    end
+    scale_cache[g] = string.format("%.2f", scale)
+    return scale_cache[g]
+end
+
+-- Turn a raw art line into ASS: icons get the icon font + white, box-drawing
+-- lines go grey, everything else uses `color`. Spaces become hard spaces so
+-- libass never collapses or trims them.
+local function stylize(line, color)
+    local out, cur, ov = { "{\\c" .. color .. "}" }, "text", nil
+    local function restyle(kind)
+        local c = (kind == "line" and LINE_COLOR) or ov or color
+        out[#out + 1] = "{\\fn" .. BASE_FONT .. "\\fscx100\\c" .. c .. "}"
+    end
+    local pos = 1
+    while pos <= #line do
+        local tag_s, tag_e, name = line:find("^{(%a*)}", pos)
+        if tag_s then
+            ov = ART_COLORS[name]   -- {} (or an unknown name) resets
+            restyle(cur)
+            pos = tag_e + 1
+        else
+            local ch = line:match("^[%z\1-\127\194-\244][\128-\191]*", pos)
+            pos = pos + #ch
+            local kind = "text"
+            if ICONS[ch] then
+                kind = "icon"
+            elseif ch:sub(1, 2) == "\226\148" or ch:sub(1, 2) == "\226\149" then -- U+2500..U+257F
+                kind = "line"
+            end
+            if kind == "icon" then
+                -- per-glyph scale, so every icon gets its own tag
+                out[#out + 1] = "{\\fn" .. ICON_FONT .. "\\fscx" .. icon_scale(ch) .. "\\c" .. (ov or ICON_COLOR) .. "}"
+            elseif kind ~= cur then
+                restyle(kind)
+            end
+            cur = kind
+            out[#out + 1] = (ch == " ") and "\\h" or ch
+        end
+    end
+    if cur ~= "text" or ov then
+        out[#out + 1] = "{\\fn" .. BASE_FONT .. "\\fscx100\\c" .. color .. "}"
+    end
+    return table.concat(out)
+end
+
+-- How many character cells fit across the screen (nil if unknown).
+-- OSD overlays are 720 units tall, with the width following the aspect ratio.
+local function screen_cells()
+    local w, h = mp.get_osd_size()
+    local cell = cell_width()
+    if not (w and h and h > 0 and cell) then return nil end
+    return math.floor(720 * w / h / cell)
+end
+
+local function controls_block()
+    local remote = split_lines(REMOTE_CONTROLS)
+    local adv = split_lines((ADVANCED_CONTROLS:gsub("%$FS", fullscreen_key)))
+    table.insert(adv, 1, "")   -- blank under "Advanced controls:"; the remote's title sits right on its box
+    local remote_w, adv_w = 0, 0
+    for _, l in ipairs(remote) do remote_w = math.max(remote_w, width(l)) end
+    for _, l in ipairs(adv) do adv_w = math.max(adv_w, width(l)) end
+
+    -- Push the advanced column to the right edge, but never closer than COLUMN_GAP.
+    local gap = COLUMN_GAP
+    local cells = screen_cells()
+    if cells then
+        gap = math.max(COLUMN_GAP, cells - RIGHT_MARGIN - adv_w - remote_w)
+    end
+
+    -- Centre the "Remote controls:" title over the box (the line with ┌…┐).
+    local title = "Remote controls"
+    local title_line = title
+    for _, l in ipairs(remote) do
+        local pre, box = l:match("^(.-)(┌.*┐)")
+        if box then
+            local indent = width(pre) + math.floor((width(box) - width(title)) / 2)
+            title_line = string.rep(" ", math.max(0, indent)) .. title
+            break
+        end
+    end
+
+    -- Header row: pad the title to the remote's width so the right title lines up.
+    title_line = title_line .. string.rep(" ", math.max(0, remote_w - width(title_line)))
+    local header = side_by_side({ title_line }, { "Keyboard controls" }, gap)[1]
+    local out = { stylize(header, "&H888888&") }
+    for _, l in ipairs(side_by_side(remote, adv, gap)) do
+        out[#out + 1] = stylize(l, "&H0596EB&")
+    end
+    return table.concat(out, "\\N") .. "\\N"
+end
+
 local function show_info()
     if info_ov then info_ov:remove() end
     info_ov = mp.create_osd_overlay("ass-events")
@@ -42,34 +265,52 @@ local function show_info()
     local total     = fmt_dur(dur_secs)
     local remaining = fmt_dur(dur_secs and pos_secs and (dur_secs - pos_secs) or nil)
     local clock     = clock_str()
-    local pre = "{\\an7\\fs22\\fnUbuntu Mono\\bord1\\shad2\\3c&H000000&\\4c&H000000&}"
+    local pre = "{\\an7\\fs" .. BASE_SIZE .. "\\fn" .. BASE_FONT .. "\\bord1\\shad2\\3c&H000000&\\4c&H000000&}"
     info_ov.data = pre
         .. "\\N\\N\\N"
         .. "{\\c&8888878&}" .. clock    .. "\\N"
         .. "{\\c&FFFFFFF&}\\N\\N" .. filename .. "\\N\\N"
         .. "{\\c&H0596EB&}" .. elapsed .. " elapsed / " .. remaining .. " remaining / " .. total .. " total" .. "\\N\\N\\N"
         .. "\\N\\N"
-        .. "{\\c&888888&}PC controls:                                                                          Remote controls:\\N"
-        .. "{\\c&H0596EB&}\\N\\N"
-        .. "(← and →) change channels                                                            +----------------+\\N"
-        .. " (SPACE)    pause/unpause                                                              |                |\\N"
-        .. "\\h                                                                                     |     +vol       |\\N"
-        .. " (" .. fullscreen_key .. ")        toggle fullscreen                                                          |       ^        |\\N"
-        .. "(x)        jump to beginning                                                          | -ch <   > +ch  |\\N"
-        .. "(q)/(xx)   quit                                                                       |       v        |\\N"
-        .. "\\h                                                                                     |     -vol       |\\N"
-        .. "(HOME)     keep new movie                                                             |                |\\N"
-        .. "(DEL)      delete file                                                                |    [pause]     |\\N"
-        .. "\\h                                                                                     | [restart/quit] |\\N"
-        .. "(7) and (9) seek chapters                                                             |                |\\N"
-        .. "(4) and (6) seek files                                                                | -time   +time  |\\N"
-        .. "(1) and (3) seek time                                                                 | -file   +file  |\\N"
-        .. "\\h                                                                                     |                |\\N"
-        .. "(8) random episode                                                                    |                |\\N"
-        .. "(5) cycle filters                                                                     |                |\\N"
-        .. "(0) start from beginning                                                              +----------------+\\N"
+        .. controls_block()
         .. "{\\c&HFFFFFF&}"
     info_ov:update()
+end
+
+-- ── Boot screen ─────────────────────────────────────────────────────────
+-- mpv is launched before the lineup is built, with nothing to play. Until the
+-- first channel's picture is ready, cover everything with black and show the
+-- name. Drawn above all other overlays (z), so the info screen and channel
+-- number can come and go underneath it.
+local BOOT_TEXT     = "Connecting to CharlieTV..."
+local BOOT_COLOR    = "&H0596EB&"
+local BOOT_SIZE     = 40
+local BOOT_MIN_SECS = 2      -- show at least this long, even if loading is quick
+local boot_ov, boot_started = nil, nil
+
+local function show_boot()
+    boot_ov = mp.create_osd_overlay("ass-events")
+    boot_ov.z = 1000
+    boot_ov.data =
+        -- full-screen black box (wider than any aspect ratio needs)
+        "{\\an7\\pos(0,0)\\bord0\\shad0\\c&H000000&\\p1}m 0 0 l 4000 0 4000 720 0 720{\\p0}\n"
+        .. "{\\an5\\fn" .. BASE_FONT .. "\\fs" .. BOOT_SIZE
+        .. "\\c" .. BOOT_COLOR .. "\\bord0\\shad0}" .. BOOT_TEXT
+    boot_ov:update()
+    boot_started = mp.get_time()
+end
+
+local function end_boot()
+    if not boot_ov then return end
+    local function finish()
+        if boot_ov then boot_ov:remove(); boot_ov = nil end
+    end
+    local wait = BOOT_MIN_SECS - (mp.get_time() - boot_started)
+    if wait > 0 then mp.add_timeout(wait, finish) else finish() end
+end
+
+if (mp.get_property_number("playlist-count") or 0) == 0 then
+    show_boot()
 end
 
 mp.register_script_message("charlietv-channel", function(ch)
@@ -89,6 +330,7 @@ end)
 
 -- Fires after seek completes (including while paused) — refresh info if it's visible
 mp.register_event("playback-restart", function()
+    end_boot()
     if info_ov then show_info() end
 end)
 
