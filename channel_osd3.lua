@@ -63,12 +63,21 @@ local REMOTE_CONTROLS = [[
                  -vol ───┼────── ▼       │
                          │               │
        pause/play [⚓] ───┼────── ⏯       │
-restart/quit/wake [⚡] ───┼────── ⏹ ──────┼──── {white}hold to wake remote [{green}■{white}]{}
+     restart/quit [⚡] ───┼────── ⏹ ──────┼──── {white}hold to wake remote [{green}■{white}]{}
                          │               │
            rewind [⟁] ───┼── ◀◀     ▶▶ ──┼──── forward
  previous episode [☮] ───┼── ⏮       ⏭ ──┼──── next episode
                          │               │
                          └───────────────┘]]
+
+-- Shown under the remote only while the USB mic is live (voice/voice_control.py
+-- keeps VOICE_FLAG in place then). Its title is centred over the remote's box.
+local VOICE_FLAG = "/tmp/charlietv3-voice"
+local VOICE_GAP = 2   -- blank lines between the remote and the voice controls
+local VOICE_CONTROLS = [[
+
+                     say "next" ── go to next channel
+                     say "back" ── go to previous channel]]
 
 -- The remote sits on the left; the advanced column is pushed to the right
 -- edge of the screen, keeping RIGHT_MARGIN character cells free there.
@@ -99,6 +108,7 @@ local LINE_COLOR = "&HFFFFFF&"   -- box + leader lines
 local ART_COLORS = {
     white = "&HFFFFFF&",
     green = "&H00FF00&",
+    gray  = "&H888888&",   -- section titles
 }
 
 local function utf8_chars(s)
@@ -220,6 +230,28 @@ end
 
 local function controls_block()
     local remote = split_lines(REMOTE_CONTROLS)
+    -- Centre a title over the remote's box (the line with ┌…┐).
+    local function over_box(title)
+        for _, l in ipairs(remote) do
+            local pre, box = l:match("^(.-)(┌.*┐)")
+            if box then
+                local indent = width(pre) + math.floor((width(box) - width(title)) / 2)
+                return string.rep(" ", math.max(0, indent)) .. title
+            end
+        end
+        return title
+    end
+    local title_line = over_box("Remote controls")
+
+    -- Voice controls, under the remote, only while the mic is live.
+    local f = io.open(VOICE_FLAG, "r")
+    if f then
+        f:close()
+        for _ = 1, VOICE_GAP do remote[#remote + 1] = "" end
+        remote[#remote + 1] = "{gray}" .. over_box("Voice controls") .. "{}"
+        for _, l in ipairs(split_lines(VOICE_CONTROLS)) do remote[#remote + 1] = l end
+    end
+
     local adv = split_lines((ADVANCED_CONTROLS:gsub("%$FS", fullscreen_key)))
     table.insert(adv, 1, "")   -- blank under "Advanced controls:"; the remote's title sits right on its box
     local remote_w, adv_w = 0, 0
@@ -233,17 +265,6 @@ local function controls_block()
         gap = math.max(COLUMN_GAP, cells - RIGHT_MARGIN - adv_w - remote_w)
     end
 
-    -- Centre the "Remote controls:" title over the box (the line with ┌…┐).
-    local title = "Remote controls"
-    local title_line = title
-    for _, l in ipairs(remote) do
-        local pre, box = l:match("^(.-)(┌.*┐)")
-        if box then
-            local indent = width(pre) + math.floor((width(box) - width(title)) / 2)
-            title_line = string.rep(" ", math.max(0, indent)) .. title
-            break
-        end
-    end
 
     -- Header row: pad the title to the remote's width so the right title lines up.
     title_line = title_line .. string.rep(" ", math.max(0, remote_w - width(title_line)))

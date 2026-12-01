@@ -5,3 +5,8 @@ charlietv3.sh
 Movies/
 New/
 TV/
+
+# Bundled tools / speech model (large binaries; live on the drive)
+bin/
+voice/vosk-model-*/
+__pycache__/

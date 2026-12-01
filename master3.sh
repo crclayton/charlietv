@@ -52,6 +52,8 @@ file_args=()
     --sub-shadow-color='#000000' \
     --sub-ass-override=force \
     --embeddedfonts=no \
+    --osd-fonts-dir=fonts \
+    --sub-fonts-dir=fonts \
     --idle=yes \
     --force-window=yes \
     --script-opts-append=osc-idlescreen=no \

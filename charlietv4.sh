@@ -8,6 +8,10 @@ IPC=/tmp/charlietv3-ipc
 START_DIR="$PWD"
 RECYCLE_BIN="$START_DIR/Recycling Bin"   # where DEL sends files
 
+# Standalone: use the tools bundled on the drive (bin/: ffprobe, ffmpeg,
+# python3 with Vosk; mpv is ./mpv.AppImage) before anything installed here.
+export PATH="$START_DIR/bin:$PATH"
+
 total=25
 
 ANCHOR_HOUR="${ANCHOR_HOUR:-10}"
@@ -49,9 +53,12 @@ rm -f "$IPC"
 open_fifo
 
 PLAYER_PID=""
+VOICE_PID=""
 cleanup() {
   declare -F mpv_send >/dev/null && mpv_send quit
   [[ -n "$PLAYER_PID" ]] && kill_tree "$PLAYER_PID"
+  [[ -n "$VOICE_PID" ]] && kill_tree "$VOICE_PID"   # with its ffmpeg, which holds the mic
+  rm -f /tmp/charlietv3-voice
   rm -f "$FIFO"
   stty sane 2>/dev/null || true
 }
@@ -404,6 +411,14 @@ start_player; rc=$?
 (( rc == 2 )) && { rm -f "$STATE"; exit 0; }   # window closed during boot
 (( rc == 0 )) || { echo "mpv failed to start"; exit 1; }
 while IFS= read -r -t 0.1 _ <&3; do :; done   # drop keys pressed during boot
+
+# Voice control: saying "next" / "back" into the USB mic changes channel
+# (voice/voice_control.py writes next/prev into the FIFO). Skipped if the
+# voice folder isn't on this drive.
+if [[ -d "$START_DIR/voice" ]]; then
+  python3 "$START_DIR/voice/voice_control.py" 3>&- 9>&- &
+  VOICE_PID=$!
+fi
 
 # Ignore a repeat save/delete arriving this soon (microseconds) after the last
 # one finished, so a double-sent or held key doesn't save/delete the next
