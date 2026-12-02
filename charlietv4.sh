@@ -413,11 +413,13 @@ start_player; rc=$?
 while IFS= read -r -t 0.1 _ <&3; do :; done   # drop keys pressed during boot
 
 # Voice control: saying "next" / "back" into the USB mic changes channel
-# (voice/voice_control.py writes next/prev into the FIFO). Skipped if the
-# voice folder isn't on this drive.
-if [[ -d "$START_DIR/voice" ]]; then
-  python3 "$START_DIR/voice/voice_control.py" 3>&- 9>&- &
+# (voice/voice_control.py writes next/prev into the FIFO). Runs on the
+# bundled Python (bin/), which has the speech recognizer installed.
+if [[ -x "$START_DIR/bin/python/bin/python3.12" ]]; then
+  "$START_DIR/bin/python3" "$START_DIR/voice/voice_control.py" 3>&- 9>&- &
   VOICE_PID=$!
+else
+  echo "voice: off — bundled Python missing or not executable (bin/python/bin/python3.12)"
 fi
 
 # Ignore a repeat save/delete arriving this soon (microseconds) after the last
