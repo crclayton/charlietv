@@ -6,9 +6,5 @@ Movies/
 New/
 TV/
 
-# Bundled tools / speech model (large binaries; live on the drive)
-bin/*
-!bin/alsa.conf
-!bin/python3
-voice/vosk-model-*/
+# Python bytecode caches (regenerated)
 __pycache__/
