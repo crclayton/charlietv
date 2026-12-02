@@ -1,0 +1,4 @@
+#!/bin/sh
+# Bundled Python (python-build-standalone), so CharlieTV does not need the
+# machine's own. Vosk (voice control) is installed into it.
+exec "$(dirname "$0")/python/bin/python3" "$@"
