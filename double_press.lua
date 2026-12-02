@@ -5,6 +5,12 @@ local mp = require 'mp'
 
 local TIMEOUT = 0.3       -- seconds to wait for a second press
 local POST_DOUBLE_GRACE = TIMEOUT * 2  -- suppress single if it fires within this long after a double
+-- If the window ends while mpv is still seeking, wait for the seek to finish
+-- (checking every SEEK_POLL), then SEEK_SETTLE more for keys it held up.
+-- Never waits more than SEEK_WAIT_MAX past the normal window.
+local SEEK_POLL = 0.05
+local SEEK_SETTLE = 0.15
+local SEEK_WAIT_MAX = 2
 
 -- Keys below are given as the physical positions used by charlietv4.sh's
 -- default (QWERTY) input3.conf. Under --dvorak, the same physical keys type
@@ -119,7 +125,26 @@ for i, b in ipairs(bindings) do
         local s = state[key]
         s.count = s.count + 1
         if s.timer then s.timer:kill(); s.timer = nil end
-        s.timer = mp.add_timeout(TIMEOUT, function()
+        s.hold_until = mp.get_time() + TIMEOUT + SEEK_WAIT_MAX
+        s.held = false
+        local decide
+        decide = function()
+            -- mpv can stall while a seek loads from the drive, delivering the
+            -- second key of the remote's fast-forward pair late. Don't decide
+            -- while a seek is running; once it's done, give late keys
+            -- SEEK_SETTLE to arrive (a key that does restarts the window).
+            -- With no seek running this decides at TIMEOUT exactly as before.
+            if mp.get_time() < s.hold_until then
+                if mp.get_property_native("seeking") then
+                    s.held = true
+                    s.timer = mp.add_timeout(SEEK_POLL, decide)
+                    return
+                elseif s.held then
+                    s.held = false
+                    s.timer = mp.add_timeout(SEEK_SETTLE, decide)
+                    return
+                end
+            end
             local n = s.count
             s.count = 0
             s.timer = nil
@@ -134,6 +159,7 @@ for i, b in ipairs(bindings) do
             elseif mp.get_time() - s.last_double >= POST_DOUBLE_GRACE then
                 act(single)
             end
-        end)
+        end
+        s.timer = mp.add_timeout(TIMEOUT, decide)
     end)
 end
